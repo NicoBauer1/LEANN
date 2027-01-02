@@ -104,3 +104,61 @@ def test_standalone_local_search_still_runs(tool):
 
     assert agent.run("When do we deploy?") == "On Fridays."
     agent.searcher.search.assert_called_once_with("deployment notes", top_k=5)
+
+
+@pytest.mark.parametrize(
+    ("thought", "action", "final"),
+    [
+        ("**Thought:**", "**Action:**", "**Action:** Final Answer:"),
+        ("**Thought**:", "**Action**:", "**Action**: Final Answer:"),
+        ("**Thought:**", "**Action:**", "**Action: Final Answer:**"),
+        ("Thought:", "Action:", "Action: **Final Answer:**"),
+        ("Thought:", "Action:", "Action: **Final Answer**:"),
+        ("Thought:", "Action:", "**Final Answer:**"),
+    ],
+)
+def test_labels_in_markdown_bold_are_read(thought, action, final):
+    agent = _agent(
+        [
+            f'{thought} I should look up the notes.\n{action} leann_search("deployment notes")',
+            f"{thought} Found it.\n{final} On Fridays.",
+        ]
+    )
+
+    assert agent.run("When do we deploy?") == "On Fridays."
+
+    agent.searcher.search.assert_called_once_with("deployment notes", top_k=5)
+    assert [entry["thought"] for entry in agent.search_history] == ["I should look up the notes."]
+
+
+@pytest.mark.parametrize(
+    ("final", "answer"),
+    [
+        ("Action: Final Answer:**On Fridays.**", "**On Fridays.**"),
+        ("Action: **Final Answer:** **On Fridays.**", "**On Fridays.**"),
+        ("Action: **Final Answer: On Fridays.**", "On Fridays.**"),
+        ("**Action**: **Final Answer: On Fridays.**", "On Fridays.**"),
+        ('Action: **Final Answer:** search("deploy") finds it.', 'search("deploy") finds it.'),
+    ],
+)
+def test_text_after_the_final_answer_label_is_the_answer(final, answer):
+    agent = _agent([f"Thought: Found it.\n{final}"])
+
+    assert agent.run("When do we deploy?") == answer
+
+
+def test_unparsed_call_after_a_bold_action_is_retried():
+    agent = _agent(["**Action**: Search[deployment notes]", "Final Answer: On Fridays."])
+
+    assert agent.run("When do we deploy?") == "On Fridays."
+    assert agent.llm.ask.call_count == 2
+
+
+def test_bold_action_without_a_tool_call_is_text():
+    answer = "- **Action**: search the notes, deploy on Fridays\n- **Owner**: Sam"
+    agent = _agent(
+        ['**Action:** I will look it up.\nAction: leann_search("deployment notes")', answer]
+    )
+
+    assert agent.run("When do we deploy?") == answer
+    agent.searcher.search.assert_called_once_with("deployment notes", top_k=5)

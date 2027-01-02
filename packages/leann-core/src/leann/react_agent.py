@@ -26,9 +26,18 @@ logger = logging.getLogger(__name__)
 _TOOL_CALL = re.compile(r"\W*(?:web_search|leann_search|visit_page|search)\b", re.IGNORECASE)
 
 
+def _label(name: str) -> str:
+    """Pattern for a label, plain or in bold: Name:, **Name:**, **Name**: or **Name: text**"""
+    return rf"(?:{name}:|\*\*{name}(?::\*\*|\*\*:|:))"
+
+
 def _find_react_field(response: str) -> re.Match[str] | None:
     """Prefer the first protocol line, but also accept single-line model replies."""
-    label = r"((?:Action:\s*)?Final Answer:|Action:)"
+    action, final = _label("Action"), _label("Final Answer")
+    both = _label(r"Action:\s*Final Answer")
+    # An answer can contain "**Action**: search the notes", so a bold Action needs a call after it.
+    call = rf"Action:|{action}(?=(?i:{_TOOL_CALL.pattern})[(\[])"
+    label = rf"(?:(?P<final>{both}|(?:{action}\s*)?{final})|{call})"
     field = re.search(r"^[ \t]*" + label, response, re.MULTILINE)
     if field or re.match(r"\s*(?:leann_)?search\(", response, re.IGNORECASE):
         return field
@@ -150,11 +159,11 @@ class ReActAgent:
         """
         field = _find_react_field(response)
         preamble = response[: field.start()] if field else response
-        thought = preamble.split("Thought:", 1)[-1].strip()
+        thought = re.split(_label("Thought"), preamble, maxsplit=1)[-1].strip()
         action = None
 
         if field:
-            if field.group(1) != "Action:":
+            if field["final"]:
                 return thought, None
             action_part = response[field.end() :].strip()
 
@@ -227,18 +236,14 @@ class ReActAgent:
 
             if action is None:
                 field = _find_react_field(response)
-                if (
-                    field
-                    and field.group(1) == "Action:"
-                    and _TOOL_CALL.match(response, field.end())
-                ):
+                if field and not field["final"] and _TOOL_CALL.match(response, field.end()):
                     # The model asked for a tool but the call could not be read. The
                     # text before it is reasoning, not an answer, so let it try again.
                     logger.warning("Could not parse the action, asking the LLM to retry")
                     previous_observations.append(self._unparsed_action_observation())
                     continue
 
-                if field and field.group(1) != "Action:":
+                if field and field["final"]:
                     final_answer = response[field.end() :].strip()
                 else:
                     final_answer = (response[: field.start()] if field else response).strip()
