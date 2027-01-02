@@ -99,6 +99,32 @@ def test_ollama_binding_raises_chat_error(monkeypatch):
         chat.ask("What is the answer?")
 
 
+@pytest.mark.parametrize(
+    ("status", "body", "details"),
+    [
+        (404, b'{"error": "model not found"}', "model not found (404 Client Error"),
+        # Without a reason in the body the HTTP status is all there is.
+        (500, b'{"error": ""}', "500 Server Error"),
+        (502, b"<html>Bad Gateway</html>", "502 Server Error"),
+        (502, b'["Bad Gateway"]', "502 Server Error"),
+    ],
+)
+def test_ollama_error_shows_the_reason_from_the_body(monkeypatch, caplog, status, body, details):
+    requests = pytest.importorskip("requests")
+    response = requests.Response()
+    response.status_code = status
+    response._content = body
+    monkeypatch.setattr(requests, "post", Mock(return_value=response))
+    chat = _bare(OllamaChat)
+    chat.host = "http://ollama.invalid"
+
+    with pytest.raises(ChatError) as excinfo:
+        chat.ask("What is the answer?")
+
+    assert f"response from Ollama. Details: {details}" in str(excinfo.value)
+    assert f"communicating with Ollama: {details}" in caplog.text
+
+
 class _FailingOnSecondCallLLM:
     """First reply searches; the second call fails like a provider outage."""
 

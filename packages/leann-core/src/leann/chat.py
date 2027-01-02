@@ -604,8 +604,15 @@ class OllamaChat(LLMInterface):
                         break
             return full_response
         except requests.exceptions.RequestException as e:
-            logger.error(f"Error communicating with Ollama: {e}")
-            raise ChatError(f"Could not get a response from Ollama. Details: {e}") from e
+            # Ollama gives the reason in the body: {"error": "model 'qwen3:8b' not found"}
+            try:
+                body = e.response.json() if e.response is not None else None
+            except ValueError:
+                body = None  # not JSON, e.g. the error page of a proxy
+            reason = body.get("error") if isinstance(body, dict) else None
+            details = f"{reason} ({e})" if reason else str(e)
+            logger.error(f"Error communicating with Ollama: {details}")
+            raise ChatError(f"Could not get a response from Ollama. Details: {details}") from e
 
 
 class HFChat(LLMInterface):
